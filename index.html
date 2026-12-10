@@ -148,10 +148,7 @@
       <div><label class="field" for="street">Street</label><input type="text" id="street" autocomplete="address-line1" placeholder="e.g. Graham Road"></div>
       <div><label class="field" for="postcode">Postcode</label><input type="text" id="postcode" autocomplete="postal-code" placeholder="e.g. E8 1PB"></div>
     </div>
-    <p class="field" style="margin-bottom:0">Are you responding as part of a group? (optional)</p>
-    <label class="opt"><input type="checkbox" id="grpHoH"><span><span class="lbl">Heart of Hackney Residents Association</span></span></label>
-    <label class="opt"><input type="checkbox" id="grpOther"><span><span class="lbl">Another group or association</span></span></label>
-    <input type="text" id="group" placeholder="Name of your group" hidden>
+    
     <label class="opt" style="margin-top:16px">
       <input type="checkbox" id="consent">
       <span><span class="lbl">Share my response with the Heart of Hackney Residents Association</span>
@@ -162,7 +159,8 @@
   <section class="card l-bus" aria-labelledby="prev-h">
     <span class="step">Step 5</span>
     <h2 id="prev-h">Check and send your email</h2>
-    <p class="hint">You can edit the text in your email app before sending.</p>
+    <p class="hint">You can edit the text in your email app before sending. On a computer, the buttons also copy your email text, so if the message opens empty, paste it in with Ctrl+V (Cmd+V on a Mac).</p>
+    <p class="subject" style="margin-bottom:2px">To: <span id="toLine"></span> <button class="more" type="button" id="copyTo">Copy address</button></p>
     <p class="subject" id="subjectLine"></p>
     <pre class="email" id="emailText" aria-live="polite"></pre>
     <div class="notice" id="toNotice" hidden></div>
@@ -463,9 +461,8 @@ document.querySelectorAll(".more").forEach(b => b.addEventListener("click", e =>
 document.querySelectorAll('input[name=area]').forEach(i => i.addEventListener("change", () => { state.area = i.value; syncChecked(); render(); }));
 document.querySelectorAll('input[name=pt]').forEach(i => i.addEventListener("change", () => { i.checked ? state.points.add(i.value) : state.points.delete(i.value); syncChecked(); render(); }));
 document.querySelectorAll('input[name=me]').forEach(i => i.addEventListener("change", () => { i.checked ? state.about.add(i.value) : state.about.delete(i.value); syncChecked(); render(); }));
-["own","name","street","postcode","group"].forEach(id => $(id).addEventListener("input", render));
-["grpHoH","grpOther"].forEach(id => $(id).addEventListener("change", () => { $("group").hidden = !$("grpOther").checked; syncChecked(); render(); }));
-function groupName(){ const g = []; if ($("grpHoH").checked) g.push("Heart of Hackney Residents Association"); if ($("grpOther").checked && $("group").value.trim()) g.push($("group").value.trim()); return g.join(", "); }
+["own","name","street","postcode"].forEach(id => $(id).addEventListener("input", render));
+function groupName(){ return ""; }
 $("shuffleBtn").addEventListener("click", () => { state.opening = (state.opening+1)%OPENINGS.length; state.closing=(state.closing+1)%CLOSINGS.length; state.subject=(state.subject+1)%SUBJECTS.length; render(); toast("Opening reworded"); });
 
 function syncChecked(){ document.querySelectorAll(".opt").forEach(l => { const i = l.querySelector("input"); if(i) l.classList.toggle("checked", i.checked); }); }
@@ -526,14 +523,34 @@ function record(channel){
     channel, name:$("name").value.trim(), street:"", postcode:$("postcode").value.trim().toUpperCase(),
     group:groupName(), area:"", points:[...state.points].join(";"), about:"", own_words:"", page: location.pathname
   };
-  try { fetch(CONFIG.RECORD_ENDPOINT, { method:"POST", mode:"no-cors", headers:{"Content-Type":"text/plain;charset=utf-8"}, body: JSON.stringify(payload) }); } catch(_){}
+  const body = JSON.stringify(payload);
+  let sent = false;
+  try { if (navigator.sendBeacon) sent = navigator.sendBeacon(CONFIG.RECORD_ENDPOINT, new Blob([body], {type:"text/plain;charset=utf-8"})); } catch(_){}
+  if (!sent) { try { fetch(CONFIG.RECORD_ENDPOINT, { method:"POST", mode:"no-cors", keepalive:true, headers:{"Content-Type":"text/plain;charset=utf-8"}, body }); } catch(_){} }
 }
 
 function needsDetails(){
   if (!$("name").value.trim() || !$("street").value.trim()){ toast("Please add your name and street first"); $("name").focus(); return true; }
   return false;
 }
-["mailtoBtn","gmailBtn","outlookBtn"].forEach(id => $(id).addEventListener("click", ev => { if (needsDetails()){ ev.preventDefault(); return; } record(id.replace("Btn","")); }));
+["mailtoBtn","gmailBtn","outlookBtn"].forEach(id => $(id).addEventListener("click", async ev => {
+  ev.preventDefault();
+  if (needsDetails()) return;
+  const e = buildEmail();
+  record(id.replace("Btn",""));
+  let copied = false;
+  try { await navigator.clipboard.writeText(e.body); copied = true; } catch(_){}
+  const short = copied ? "[Your response has been copied. Paste it here with Ctrl+V (Cmd+V on a Mac).]" : e.body;
+  const longUrl = $(id).href;
+  let url = longUrl;
+  if (longUrl.length > 1900) {
+    if (id === "gmailBtn") url = "https://mail.google.com/mail/?" + new URLSearchParams({view:"cm", fs:"1", to:CONFIG.TO, su:e.subject, body:short}).toString();
+    else if (id === "outlookBtn") url = "https://outlook.live.com/mail/0/deeplink/compose?" + new URLSearchParams({to:CONFIG.TO, subject:e.subject, body:short}).toString();
+    else url = `mailto:${encodeURIComponent(CONFIG.TO)}?` + new URLSearchParams({subject:e.subject, body:short}).toString().replace(/\+/g, "%20");
+    if (copied) toast("Email text copied: paste it into the message");
+  }
+  if (id === "mailtoBtn") window.location.href = url; else window.open(url, "_blank", "noopener");
+}));
 $("copyBtn").addEventListener("click", async () => {
   if (needsDetails()) return;
   const e = buildEmail();
@@ -543,6 +560,8 @@ $("copyBtn").addEventListener("click", async () => {
 });
 
 $("surveyLink").href = CONFIG.SURVEY_URL;
+$("toLine").textContent = CONFIG.TO;
+$("copyTo").addEventListener("click", async () => { try { await navigator.clipboard.writeText(CONFIG.TO); toast("Address copied"); } catch(_){ toast(CONFIG.TO); } });
 
 
 $("refs").innerHTML = Object.entries(REFS).map(([k,[t,u]]) => `<li><strong>${k}</strong> ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : esc(t)}</li>`).join("");
